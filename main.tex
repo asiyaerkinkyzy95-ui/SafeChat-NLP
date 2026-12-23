@@ -1,0 +1,220 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.25cm]{geometry}
+\usepackage{amsmath,amssymb,booktabs,graphicx,hyperref}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\hypersetup{colorlinks=true,linkcolor=black,urlcolor=blue,citecolor=blue}
+\title{SafeChat Research: Domain Transfer and Input-Conditioned Expert Fusion for Offensive Language Detection}
+\author{Asiya Erkinkyzy \and Fatima Zinel}
+\date{December 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+Offensive language detection on social media is challenging because lexical cues, informal spelling, implicit insults and annotation conventions vary across domains. This study evaluates a mixture of sparse lexical models and independently pretrained toxicity encoders on OLID Task A. We compare zero-shot transfer, label mapping, fixed score fusion and a trainable input-conditioned softmax gate. Data auditing and disjoint calibration subsets protect the evaluation from direct test-label tuning. The validation-selected configuration, \textit{Jigsaw RoBERTa adapted (seed 42)}, reaches 81.75\% macro-F1 and 85.58\% accuracy on the 860-message official test. We report ablations, uncertainty and error slices rather than claiming an unverified state of the art. Code, experiment scripts, and outputs accompany this report in the project archive.
+\end{abstract}
+\section{Introduction}
+A keyword filter cannot reliably distinguish a threat, a quoted insult and a benign discussion of a sensitive topic. Supervised offensive language detection aims to identify messages for review, but an appropriate classifier must generalize across informal expressions and avoid treating every negative sentiment as abuse. Our task is binary classification of English tweets: OFF (offensive) and NOT (not offensive). We investigate three questions: (i) how much external-domain supervision helps relative to sparse text classification, (ii) whether combining differently trained experts improves performance, and (iii) whether input-dependent weighting provides an advantage over a fixed mixture. Our contribution is an evaluated combination of methods and a reproducible analysis, not a claim to have invented attention or mixture-of-experts learning.
+\subsection{Team}
+\begin{itemize}
+\item \textbf{Asiya Erkinkyzy:} data preparation, normalization and split auditing; model training and experiment execution.
+\item \textbf{Fatima Zinel:} related-work review, analysis and interpretation of experimental results, and preparation of the report.
+\end{itemize}
+\section{Related Work}
+\subsection{Foundations and domain transfer}
+OLID~\cite{olid} and OffensEval 2019~\cite{offenseval} established a human-annotated benchmark and a shared-task protocol. NULI fine-tuned BERT~\cite{nuli}; fBERT~\cite{fbert} adapted a language model to offensive content. Markov and Daelemans~\cite{markov} showed the complementary predictions of shallow and deep models across domains. This motivates our fixed and adaptive mixtures. Wang and Manning~\cite{nb} introduced supervised log-ratio features for sparse text classification; Davidson et al.~\cite{davidson} provide auxiliary data that distinguish hate speech from other offensive text. Our use of a Davidson label mapping therefore requires care: its annotation scheme is not identical to OLID.
+\clearpage
+\subsection{Recent advances (2023--2026)}
+Zampieri et al.~\cite{off2023} evaluated prompted language models on OffensEval 2019 and 2020; Flan-T5 achieved 79.3\% on the 2019 test, below the original competition leaders. Thus a larger or more recent model need not dominate a task-specific classifier. Dmonte et al.~\cite{translation} studied translation-related distribution shifts across five languages with OLID, reinforcing the importance of testing on the intended input domain. We use English original texts without synthetic augmentation.
+
+ModernBERT~\cite{modernbert} updates the encoder architecture with rotary positional representations and alternating local/global attention. It was released in 2024 and published at ACL 2025. We evaluate it as a modern supervised baseline alongside TimeLMs~\cite{timelms}, whose pretraining specializes in Twitter language. BERTweet~\cite{bertweet} is related domain-specific work, but was not trained in our experiments because its checkpoint was restricted; ModernBERT replaced it.
+
+Alothman et al.~\cite{xlnet2025} compare BERT and XLNet on OLID and investigate class imbalance. Wang et al.~\cite{dslora} adapt Llama-3 8B and Gemma 7B with input-conditioned sparse low-rank updates; their best reported OLID macro-F1 is 81.3\%. In contrast, our gate combines complete expert predictions rather than modifying internal LoRA parameters. Kim et al.~\cite{conela} integrate agreement between annotators with training dynamics for data refinement; this addresses subjectivity not captured by our duplicate filtering.
+
+Nanjundappa and Naganna~\cite{hybrid2026} combine semantic and subword representations using gated MLP fusion. Their OLID confusion matrix covers 1,395 examples, not our 860-example official test; their reported per-class F1 implies approximately 90\% macro-F1 on that different evaluation. This method is highly relevant but its score cannot establish a direct ranking against ours. Edman et al.~\cite{generalist2026} fine-tune an instruction-following Qwen3 model across 36 hate-speech datasets, emphasizing generalization beyond individual corpora. Their multi-dataset protocol motivates future independent evaluations rather than an unsupported cross-benchmark claim.
+
+\subsection{Published reference results}
+\begin{table}[h!]\centering\small
+\caption{Selected published OLID results. Authors' scores, not our reruns. Same task but potentially different training protocols; the 2026 alternate split is excluded from this table.}
+\begin{tabular}{llr}\toprule
+Work & Method & Macro-F1 (\%)\\\midrule
+NULI (2019)~\cite{nuli} & BERT fine-tuning & 82.90\\
+fBERT (2021)~\cite{fbert} & Domain-adapted BERT & 81.32\\
+Markov and Daelemans (2021)~\cite{markov} & Shallow/deep ensemble & 83.20\\
+HaT5 (2022)~\cite{hat5} & T5 + augmentation & 81.66\\
+Zampieri et al. (2023)~\cite{off2023} & Flan-T5 & 79.30\\
+Alothman et al. (2025)~\cite{xlnet2025} & XLNet (preprint) & 78.00\\
+Wang et al. (2025)~\cite{dslora} & Llama-3 8B + DS-LoRA & 81.30\\
+\bottomrule
+\end{tabular}
+\end{table}
+Our controlled ablations use the same split, metrics and validation protocol. Published numbers are a wider contextual comparison only. We do not claim an exhaustive current leaderboard or global SOTA.
+\clearpage
+\section{Model Description}
+\subsection{Sparse and external-domain experts}
+Word TF-IDF uses unigrams/bigrams and character TF-IDF uses within-word 3--5-grams. HTML entities, mentions, URLs and case are normalized; character preprocessing compresses repeated letters. A linear SVM provides one discriminative view. Another expert multiplies term weights by the smoothed log-count ratio
+\[
+r_j=\log\frac{(n_{j,1}+1)/(N_1+1)}{(n_{j,0}+1)/(N_0+1)},
+\]
+where $n_{j,c}$ counts fitting documents containing feature $j$ and $N_c$ is the class count. Weighted features are concatenated with twelve standardized style features (length, capitalization, digits, punctuation, hashtags, mentions and repetition); the style block is scaled by 0.10. Logistic regression predicts OFF. Additional experts fit on Davidson alone or jointly with OLID using domain-adjusted sample weights (the total external weight is half of the target count, with the target class prior).
+\subsection{Frozen contextual experts}
+External toxicity classifiers include an INT8 DistilBERT model~\cite{distil}, Detoxify-compatible BERT~\cite{detox}, and a Jigsaw RoBERTa model~\cite{jigsaw}. The scripts pin ONNX revisions and store model digests. Each completed checkpoint contributes its raw toxicity score and a mapped score obtained from logistic regression over standardized output logits fitted only on the checkpoint partition. For multilabel outputs we use sigmoid; for two-class outputs we use softmax. External toxicity and OLID offensiveness are related but not identical concepts. The report includes 6 completed frozen-encoder score views. DistilBERT inputs have a maximum of 128 tokens; the two other frozen encoders use 96.
+\subsection{Input-conditioned mixture of experts}
+For input $x$ let $p_i(x)$ denote the OFF score of expert $i$, with $i=1,\ldots,M$. We build a feature vector $h(x)$ consisting of an intercept, the twelve standardized style cues and expert confidences $|2p_i(x)-1|$. The proposed gate predicts a different weight for every input:
+\[
+g_i(x)=\frac{\exp(h(x)^\top W_i)}
+{\sum_{j=1}^{M}\exp(h(x)^\top W_j)},\quad
+s(x)=\sum_i g_i(x)p_i(x),\quad
+\hat y=\mathbf{1}[s(x)\geq\tau].
+\]
+With $y\in\{0,1\}$, class-balanced sample weights $a_y=0.5/\hat\pi_y$ and fitting set $G$, the gate minimizes
+\[
+-\frac{1}{|G|}\sum_{x\in G} a_y\big[y\log s(x)+(1-y)\log(1-s(x))\big]
++\frac{0.025}{2}\lVert W_{\mathrm{nonbias}}\rVert_F^2
++0.0005\lVert W_{\mathrm{bias}}\rVert_F^2.
+\]
+We fit with L-BFGS-B. The intercept-only gate, arithmetic mean, neural-only mean and neural-only learned blend are explicit ablations. Scores are decision scores, not verified probabilities of harm.
+\begin{center}
+\fbox{Input tweet} $\longrightarrow$ \fbox{Text + style features}\\[5pt]
+$\swarrow$\hspace{5cm}$\searrow$\\[2pt]
+\fbox{Sparse / transfer experts}\hspace{.7cm}\fbox{Contextual encoders}\\[5pt]
+$\searrow$\hspace{5cm}$\swarrow$\\[3pt]
+\fbox{Scores + style $\rightarrow$ softmax gate}\\[5pt]
+$\downarrow$\\[3pt]
+\fbox{Weighted score + validation threshold $\rightarrow$ OFF / NOT}
+\end{center}
+\section{Dataset}
+OLID Task A has 13,240 training and 860 official test tweets. Source: \url{https://sites.google.com/site/offensevalsharedtask/olid}. The pipeline records SHA-256 file hashes, joins labels by ID and collapses normalized training duplicates. Eight conflicting keys are removed along with duplicates, a total of 59 rows. The fitting and validation subsets are stratified with seed 42; all official test rows are retained.
+\begin{table}[h]\centering
+\caption{Observed dataset counts and whitespace-token mean lengths.}
+\begin{tabular}{lrrrr}\toprule
+Split & Total & NOT & OFF & Mean words\\\midrule
+official train & 13,240 & 8,840 & 4,400 & 22.31 \\
+fit & 11,203 & 7,478 & 3,725 & 22.42 \\
+validation & 1,978 & 1,320 & 658 & 21.97 \\
+official test & 860 & 620 & 240 & 24.38 \\
+\bottomrule\end{tabular}
+\end{table}
+Five official test rows overlap the fitting texts after normalization; the report includes sensitivity to excluding them. The auxiliary Davidson corpus starts with 24,783 entries: after removing 662 duplicates, conflicting/empty entries and seven normalized overlaps with OLID, 24,114 remain (20,042 OFF and 4,072 NOT). Hate and offensive labels map to OFF; neither maps to NOT. The mapping is imperfect and deliberately not presented as newly annotated data.
+\clearpage
+\section{Experiments}
+\subsection{Metrics and setup}
+Macro-F1 is the main metric because it weights both classes equally:
+\[
+P_c=\frac{TP_c}{TP_c+FP_c},\qquad R_c=\frac{TP_c}{TP_c+FN_c},
+\qquad F_{macro}=\frac12\sum_c \frac{2P_cR_c}{P_c+R_c}.
+\]
+We also report accuracy, OFF-class F1 and save macro-precision, macro-recall and ROC-AUC. The 1,978 validation examples are split into 988 for gate fitting, 594 for final candidate/threshold selection and 396 for neural checkpoint selection and logit mapping. No official test labels enter these operations. Threshold grid: 0.25 to 0.75 in steps of 0.025. The earlier sparse-model phase uses the full validation subset, before this more stringent calibration partition was introduced; its results are kept separately.
+\subsection{Baselines}
+The sparse models use $C=4$ for LR and $C=1$ for SVM. TF-IDF vocabulary caps are 85k and 125k. The SVD--MLP baseline has 96 components and hidden layers of sizes 64 and 24. All lexical feature estimation uses fitting data only (or the explicitly documented external set).
+\begin{table}[h]\centering
+\caption{Initial sparse experiment, official test (percent).}
+\begin{tabular}{lrr}\toprule
+Model & Macro-F1 & Accuracy\\\midrule
+Majority & 41.89 & 72.09 \\
+Word TF-IDF + NB & 67.86 & 75.93 \\
+Word TF-IDF + LR & 70.21 & 78.26 \\
+Char TF-IDF + SVM & 71.39 & 79.19 \\
+Word+Char + SVM & 70.59 & 78.26 \\
+NB-ratio + style + LR & 75.11 & 80.23 \\
+SVD + MLP & 66.57 & 73.84 \\
+SafeChat fusion & 74.00 & 79.65 \\
+\bottomrule\end{tabular}
+\end{table}
+\subsection{Neural training extension}
+The GPU script fine-tunes TimeLMs-base, ModernBERT-base and the separately trained Jigsaw RoBERTa for three epochs with AdamW, early best-checkpoint selection, 96-token truncation, effective batch 32, learning rates $2\times10^{-5}$ (TimeLMs and ModernBERT) or $10^{-5}$ (toxicity encoder), 8\% warm-up, mixed precision, class-weighted cross-entropy and mild label smoothing. An optional larger TimeLMs model uses two epochs and gradient checkpointing. Completed fine-tuning runs: Jigsaw RoBERTa adapted (seed 42, best epoch 1, checkpoint F1 81.53\%, 199 s), ModernBERT-base (seed 42, best epoch 2, checkpoint F1 80.21\%, 425 s), TimeLMs 2022 base (seed 42, best epoch 2, checkpoint F1 80.20\%, 197 s). The recorded batch sizes are 16 (TimeLMs, Jigsaw RoBERTa) and 8 (ModernBERT); gradient accumulation is 2 and 4 respectively. The script stores per-epoch metrics and held-out scores; the report generator reads completed runs rather than predicting results. Model weights are downloaded from the documented sources, not redistributed.
+\clearpage
+\section{Results}
+The final comparison includes 13 expert score views and five fusion ablations (18 configurations). Candidate selection yields \textbf{Jigsaw RoBERTa adapted (seed 42)}, with selection macro-F1 80.87\% at threshold 0.700. It achieves \textbf{81.75\% macro-F1}, 85.58\% accuracy and 73.39\% OFF-F1 on the official test. Its stratified 1,000-resample percentile bootstrap interval is 78.57--84.82\%. The highest observed test score, 82.54\% (\textit{Fixed learned blend}), is descriptive, not a model-selection criterion. The selected system is 1.45 percentage points below the published 83.2\% ensemble. This is a comparison with a documented historical result, not proof of current global SOTA.
+\begin{table}[h!]\centering\small
+\caption{Follow-up results. Selection and official test metrics, percent.}
+\begin{tabular}{lrrrr}\toprule
+Model & Sel. F1 & Test F1 & Acc. & OFF F1\\\midrule
+NB-ratio + style + LR & 72.86 & 75.25 & 79.42 & 65.09 \\
+Word+Char + SVM & 72.60 & 70.70 & 77.33 & 56.76 \\
+Davidson transfer & 63.94 & 65.42 & 77.67 & 44.83 \\
+Joint domain-weighted & 73.86 & 70.69 & 75.47 & 58.87 \\
+Jigsaw ONNX toxicity & 78.24 & 80.09 & 85.00 & 70.21 \\
+Jigsaw ONNX mapped & 77.76 & 80.38 & 84.42 & 71.49 \\
+Detoxify INT8 raw & 76.27 & 76.95 & 83.72 & 64.47 \\
+Detoxify INT8 mapped & 75.85 & 76.83 & 83.60 & 64.30 \\
+Jigsaw RoBERTa INT8 raw & 76.38 & 74.72 & 82.79 & 60.43 \\
+Jigsaw RoBERTa INT8 mapped & 80.38 & 80.39 & 85.00 & 70.88 \\
+Jigsaw RoBERTa adapted (seed 42) & 80.87 & 81.75 & 85.58 & 73.39 \\
+ModernBERT-base (seed 42) & 77.95 & 82.36 & 86.63 & 73.68 \\
+TimeLMs 2022 base (seed 42) & 80.71 & 81.02 & 85.23 & 72.09 \\
+Equal mean & 78.98 & 79.80 & 85.58 & 69.00 \\
+Fixed learned blend & 80.81 & 82.54 & 85.93 & 74.84 \\
+SafeChat adaptive gate & 80.75 & 82.22 & 85.93 & 74.09 \\
+Neural mean & 79.54 & 81.08 & 84.30 & 73.27 \\
+Neural learned blend & 80.73 & 82.42 & 85.81 & 74.69 \\
+\bottomrule\end{tabular}
+\end{table}
+\clearpage
+\begin{figure}[h!]\centering
+\includegraphics[width=.98\linewidth,height=9.0cm,keepaspectratio]{comparison.png}
+\caption{Measured model comparison. Dashed lines show selected published OLID macro-F1 references: Markov and Daelemans (2021) and Wang et al. (2025). Dark teal: validation-selected model.}
+\end{figure}
+\begin{figure}[h!]\centering\includegraphics[width=.98\linewidth]{training.png}\caption{Actual three-epoch training losses and checkpoint-set macro-F1. Best checkpoints, not the final epochs, supply scores.}\end{figure}
+\clearpage
+\subsection{Ablation and error analysis}
+The adaptive gate differs from the fixed learned blend by -0.32 percentage points in test macro-F1. A flexible gate may overfit the small calibration set; the sign and magnitude are empirical, so we do not assert that the gate necessarily improves performance. Inspecting per-input weights helps determine whether the learned mechanism is actually using different experts. To quantify uncertainty, we resample the same test IDs within each gold label, keeping predictions paired across models (2,000 bootstrap samples). The analysis is descriptive after experimentation, not a new model selection rule.
+\begin{table}[h!]\centering\footnotesize
+\caption{Paired test macro-F1 differences, percentage points (first minus second).}
+\begin{tabular}{p{.55\linewidth}rr}\toprule
+Contrast & Difference & 95\% interval\\\midrule
+SafeChat adaptive gate vs. Fixed learned blend & -0.32 & [-1.49, +0.76] \\
+Fixed learned blend vs. Equal mean & +2.74 & [+0.20, +5.51] \\
+Neural learned blend vs. Neural mean & +1.34 & [-0.48, +3.14] \\
+Fixed learned blend vs. Jigsaw RoBERTa adapted (seed 42) & +0.79 & [-0.42, +1.98] \\
+\bottomrule\end{tabular}
+\end{table}
+The paired intervals clarify whether the observed differences are stable under resampling. Such descriptive evidence is not an independent confirmatory test.
+\begin{center}
+\includegraphics[width=.90\linewidth,height=5.2cm,keepaspectratio]{gate.png}\\[2pt]
+\refstepcounter{figure}{\small Figure \thefigure: Adaptive expert usage: mean and standard deviation across test tweets; not causal feature importance.}
+\end{center}
+\clearpage
+\subsection{Error slices and confusion matrix}
+\noindent\begin{minipage}[t]{.36\linewidth}
+\vspace{0pt}\includegraphics[width=\linewidth]{confusion.png}
+\end{minipage}\hfill%
+\begin{minipage}[t]{.60\linewidth}
+\vspace{0pt}\footnotesize
+\begin{tabular}{lrr}\toprule
+Test slice & $n$ & F1 (\%)\\\midrule
+all & 860 & 81.75 \\
+unseen normalized text & 855 & 81.61 \\
+short ($\leq$10 words) & 145 & 81.31 \\
+long ($>$10 words) & 715 & 81.77 \\
+mentions & 331 & 77.04 \\
+no mentions & 529 & 84.23 \\
+\bottomrule\end{tabular}
+\end{minipage}
+
+The validation-selected classifier (not the adaptive gate) produces 55 false positives and 69 false negatives. Short/long tweets and mention/no-mention subsets expose where performance varies; the slices are descriptive, have different class distributions and need additional controlled evaluation. Error IDs, predicted labels and scores are saved without reproducing harmful raw messages. False positives can suppress legitimate discussion and false negatives may miss abuse; the tool is intended for human review rather than automatic punishment.
+\section{Conclusion}
+We evaluate a domain-transfer classification system with lexical and contextual expert views, supervised label adaptation and an input-conditioned weighting mechanism. Results are measured on the official OLID Task A split. The project provides a transparent comparison with individual classifiers, uniform and learned mixtures and historical published work. Limitations include one main split, heterogeneous training supervision, possible unknown overlap in external language-model pretraining, subjective labels, no independent out-of-domain validation and the small official test. The initial test results were inspected before this follow-up; it is not a fresh blinded study. Future work should preregister experiments on a new evaluation corpus, repeat seeds and assess moderation fairness. No current global SOTA claim is made. The highest observed test result was 82.54\% for Fixed learned blend; the validation-selected result was 81.75\%.
+\begin{thebibliography}{99}
+\bibitem{olid} M. Zampieri et al. Predicting the Type and Target of Offensive Posts in Social Media. NAACL 2019. \url{https://aclanthology.org/N19-1144/}
+\bibitem{offenseval} M. Zampieri et al. SemEval-2019 Task 6: Identifying and Categorizing Offensive Language in Social Media (OffensEval). 2019. \url{https://aclanthology.org/S19-2010/}
+\bibitem{nuli} P. Liu, W. Li, L. Zou. NULI at SemEval-2019 Task 6: Transfer Learning for Offensive Language Detection using Bidirectional Transformers. 2019. \url{https://aclanthology.org/S19-2011/}
+\bibitem{markov} I. Markov and W. Daelemans. Improving Cross-Domain Hate Speech Detection by Reducing the False Positive Rate. 2021. \url{https://www.clips.uantwerpen.be/~walter/papers/2021/markov+2021a.pdf}
+\bibitem{nb} S. Wang and C. Manning. Baselines and Bigrams: Simple, Good Sentiment and Topic Classification. ACL 2012. \url{https://aclanthology.org/P12-2018/}
+\bibitem{davidson} T. Davidson et al. Automated Hate Speech Detection and the Problem of Offensive Language. ICWSM 2017. \url{https://arxiv.org/abs/1703.04009}
+\bibitem{fbert} D. Sarkar et al. fBERT: A Neural Transformer for Identifying Offensive Content. Findings of EMNLP, 2021. \url{https://aclanthology.org/2021.findings-emnlp.154/}
+\bibitem{hat5} S. S. Sabry et al. HaT5: Hate Language Identification using Text-to-Text Transfer Transformer. 2022. \url{https://arxiv.org/abs/2202.05690}
+\bibitem{bertweet} D. Q. Nguyen, T. Vu, A. T. Nguyen. BERTweet: A Pre-trained Language Model for English Tweets. EMNLP 2020. \url{https://aclanthology.org/2020.emnlp-demos.2/}
+\bibitem{timelms} D. Loureiro et al. TimeLMs: Diachronic Language Models from Twitter. ACL 2022. \url{https://aclanthology.org/2022.acl-demo.25/}
+\bibitem{distil} bsgcasa. Toxic Talking Detector (model card). \url{https://huggingface.co/bsgcasa/toxic-talking-detector}
+\bibitem{detox} Unitary. Toxic BERT (model card); ONNX conversion by Xenova. \url{https://huggingface.co/unitary/toxic-bert}; \url{https://huggingface.co/Xenova/toxic-bert}
+\bibitem{jigsaw} Social NLP. RoBERTa toxicity classifier (model card). \url{https://huggingface.co/s-nlp/roberta_toxicity_classifier}
+\bibitem{off2023} M. Zampieri et al. OffensEval 2023: Offensive Language Identification in the Age of Large Language Models. Natural Language Engineering, published online 2023. \url{https://doi.org/10.1017/S1351324923000517}
+\bibitem{translation} A. Dmonte et al. On the Effects of Machine Translation on Offensive Language Detection. Social Network Analysis and Mining, 2024. \url{https://doi.org/10.1007/s13278-024-01398-4}
+\bibitem{modernbert} B. Warner et al. Smarter, Better, Faster, Longer: A Modern Bidirectional Encoder for Fast, Memory Efficient, and Long Context Finetuning and Inference. ACL 2025. \url{https://aclanthology.org/2025.acl-long.127/}
+\bibitem{xlnet2025} R. Alothman, H. Benhidour, S. Kerrache. Offensive Language Detection on Social Media Using XLNet. arXiv preprint, 2025. \url{https://arxiv.org/abs/2506.21795}
+\bibitem{dslora} Y. Wang, B. Chen, J. Sun. Leveraging Asymmetric Adaptation with Dynamic Sparse LoRA for Enhanced Nuance in LLM-Based Offensive Language Detection. Symmetry 17(7), 1076, 2025. \url{https://doi.org/10.3390/sym17071076}
+\bibitem{conela} D.-K. Kim, H. Ahn, Y. Kim, Y.-S. Han. Analyzing Offensive Language Dataset Insights from Training Dynamics and Human Agreement Level. COLING 2025. \url{https://aclanthology.org/2025.coling-main.653/}
+\bibitem{hybrid2026} P. G. Nanjundappa, K. Naganna. A Hybrid Deep Learning Model with Gated Representation for the Detection of Offensive Text in Noisy Social Media Environments. ETASR 16(1), 2026. \url{https://doi.org/10.48084/etasr.14025}
+\bibitem{generalist2026} L. Edman, D. Dementieva, A. Fraser. From Specialization to Generalization: Instruction-tuned LLMs for Robust Harmful Content Mitigation. EMNLP 2026. \url{https://aclanthology.org/2026.emnlp-main.1643/}
+\end{thebibliography}
+\end{document}
